@@ -21,6 +21,7 @@ import { useFreeModeFlow } from '@/composables/useFreeModeFlow'
 import { filteredEntityCardsByBranch } from '@/composables/useSelectedCards'
 import { useFreeModeBoard } from '@/composables/useFreeModeBoard'
 import { useFreeModeRdf } from '@/composables/useFreeModeRdf'
+import { createInheritance } from '@/utils/ontology-inheritance'
 import fullscreenLogo from '@/assets/img/fullscreen.svg'
 import edit from '@/assets/img/edit.svg'
 import closeMenu from '@/assets/img/close-arrow.svg'
@@ -101,53 +102,14 @@ const handleOpenBoards = () => {
   openBoards.value = true
 }
 
-const toArray = (v: string | string[] | undefined) => (Array.isArray(v) ? v : v ? [v] : [])
+const inheritance = computed(() => createInheritance(entityDataCards.value ?? []))
 
 /**
- * Lookup "about" -> list of DIRECT children (entities that have this "about"
- * in their own subClasses). This is the reverse of subClasses.
+ * An entity can be used for a property if it is the domain/range class or one of its
+ * subclasses (see ontologyInheritance.ts).
  */
-const directChildrenByAbout = computed(() => {
-  const map = new Map<string, string[]>()
-
-  ;(entityDataCards.value ?? []).forEach((e: any) => {
-    const parents = Array.isArray(e.subClasses) ? e.subClasses : []
-    parents.forEach((parentAbout: string) => {
-      const existing = map.get(parentAbout) ?? []
-      existing.push(e.about)
-      map.set(parentAbout, existing)
-    })
-  })
-
-  return map
-})
-
-/**
- * Checks whether a property is allowed for an entity, taking into account
- * its DIRECT parents (subClasses) and its DIRECT children (reverse lookup),
- * without traversing any further up or down the hierarchy.
- *
- * Special rule: if the entity has an empty subClasses list, it is a root class ->
- * all properties are allowed for it.
- */
-const isPropertyAllowedForEntity = (property: CardPropertyInfo, entity: CardInfo) => {
-  if (!property || !entity) return false
-
-  const parents = entity.subClasses
-  const isRoot =
-    !parents ||
-    (Array.isArray(parents) && parents.length === 0) ||
-    (typeof parents === 'object' && !Array.isArray(parents) && Object.keys(parents).length === 0)
-
-  if (isRoot) return true
-
-  const directParents: string[] = Array.isArray(parents) ? parents : []
-  const directChildren: string[] = directChildrenByAbout.value.get(entity.about) ?? []
-  const relevantAbouts = [entity.about, ...directParents, ...directChildren]
-
-  const allowed = [...toArray(property.domain), ...toArray(property.range)]
-  return relevantAbouts.some((about) => allowed.includes(about))
-}
+const isPropertyAllowedForEntity = (property: CardPropertyInfo, entity: CardInfo) =>
+  !!property && !!entity && inheritance.value.isEntityValidFor(entity, property)
 
 const activePropertyCard = ref<CardPropertyInfo | null>(null)
 const activeEntityCard = ref<CardInfo | null>(null)
@@ -361,21 +323,11 @@ const onConnect = (connection: any) => {
   if (role !== 'domain' && role !== 'range') return
 
   // 1. Check consistency: the entity must be valid for this specific role
-  const allowedForRole = toArray(propertyNode.data.card[role])
-  const relevantAbouts = [
-    entityNode.data.card.about,
-    ...toArray(entityNode.data.card.subClasses),
-    ...(directChildrenByAbout.value.get(entityNode.data.card.about) ?? []),
-  ]
-  const isRoot =
-    !entityNode.data.card.subClasses ||
-    (Array.isArray(entityNode.data.card.subClasses) &&
-      entityNode.data.card.subClasses.length === 0) ||
-    (typeof entityNode.data.card.subClasses === 'object' &&
-      !Array.isArray(entityNode.data.card.subClasses) &&
-      Object.keys(entityNode.data.card.subClasses).length === 0)
-
-  const isValidForRole = isRoot || relevantAbouts.some((about) => allowedForRole.includes(about))
+  const isValidForRole = inheritance.value.isEntityValidFor(
+    entityNode.data.card,
+    propertyNode.data.card,
+    role,
+  )
 
   if (!isValidForRole) {
     showConnectionError(
